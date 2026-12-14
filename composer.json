@@ -1,12 +1,19 @@
 {
+  "name": "swooleapp/example",
+  "description": "Example application for sidalex/swoole-app",
+  "type": "project",
+  "license": "MIT",
   "autoload": {
     "psr-4": {
       "App\\": "src/"
     }
   },
   "require": {
-    "sidalex/swoole-app": "^0.2.6",
-    "ext-redis": "*"
+    "php": ">=8.3",
+    "ext-swoole": ">=6.0",
+    "ext-redis": "*",
+    "ext-pdo": "*",
+    "sidalex/swoole-app": "^0.4.1"
   },
   "config": {
     "allow-plugins": {

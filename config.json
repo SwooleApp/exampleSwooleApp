@@ -2,25 +2,88 @@
   "controllers": [
     "App\\Controllers"
   ],
-  "CyclicJobs": [
-    "App\\CyclicJobs\\CyclicJob"
+  "notFoundController": "App\\Http\\NotFoundController",
+  "logger": "App\\Logging\\StdoutLogger",
+
+  "globalMiddlewares": [
+    "App\\Middleware\\RequestIdMiddleware",
+    {
+      "class": "App\\Middleware\\CorsMiddleware",
+      "options": {
+        "origins": ["http://localhost:3000"],
+        "methods": ["GET", "POST", "OPTIONS"]
+      }
+    }
   ],
-  "StateContainerInitiation": [
-    "App\\StateContainerInitializers\\RedisConnectionPoolInitializer"
-  ],
-  "POSTGRE_SQL": {
-    "host": "localhost",
-    "port": "localhost",
-    "user": "localhost",
-    "password": "localhost",
-    "db": "localhost"
+
+  "server": {
+    "host": "0.0.0.0",
+    "port": 9501,
+    "mode": "PROCESS"
   },
-  "REDIS": {
-    "HOST": "redis",
-    "PORT": "6379",
-    "PASSWORD": "",
-    "DB_NUMBER": 0,
-    "TIMEOUT": 1,
-    "POOL_SIZE": "1"
+  "SWOOLE": {
+    "worker_num": 2,
+    "task_worker_num": 2,
+    "task_enable_coroutine": true,
+    "hook_flags": "SWOOLE_HOOK_ALL",
+    "max_wait_time": 10,
+    "log_level": 2
+  },
+
+  "connectionPools": {
+    "db": {
+      "factory": "pdo",
+      "dsn": "mysql:host=127.0.0.1;port=3306;dbname=app;charset=utf8mb4",
+      "username": "app",
+      "password": "",
+      "initCommands": [
+        "CREATE TABLE IF NOT EXISTS notes (id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) NOT NULL, body TEXT NOT NULL, source VARCHAR(16) NOT NULL DEFAULT 'http', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+      ],
+      "size": 4,
+      "waitTimeout": 3,
+      "maxIdleTime": 60,
+      "maxLifetime": 3600
+    },
+    "redis": {
+      "factory": "redis",
+      "host": "127.0.0.1",
+      "port": 6379,
+      "database": 0,
+      "size": 8,
+      "waitTimeout": 1
+    },
+    "self": {
+      "factory": "App\\Pool\\HttpClientFactory",
+      "host": "127.0.0.1",
+      "port": 9501,
+      "timeout": 2,
+      "size": 2
+    }
+  },
+
+  "StateContainerInitiation": [
+    "App\\StateContainerInitializers\\AppInfoInitializer"
+  ],
+
+  "CyclicJobs": [
+    "App\\CyclicJobs\\NotesStatsJob",
+    "App\\CyclicJobs\\NotesCleanupJob"
+  ],
+  "cyclic_jobs": {
+    "strategy": "ROUND_ROBIN"
+  },
+
+  "workerCoroutines": [
+    "App\\Workers\\NotesQueueConsumer"
+  ],
+
+  "APP": {
+    "NAME": "swoole-app-example",
+    "VERSION": "2.0.0",
+    "API_KEY": "change-me",
+    "NOTES_TTL_DAYS": 30,
+    "FEATURES": {
+      "upstream": true
+    }
   }
 }

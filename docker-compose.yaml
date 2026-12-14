@@ -1,4 +1,3 @@
-
 services:
   app:
     build:
@@ -8,19 +7,58 @@ services:
     ports:
       - '82:9501'
     environment:
-      - COMPOSER_HOME=/tmp/composer
-      - APP_ENV=production
+      # Every SWOOLE_APP_* variable overrides config.json ("__" separates nesting levels).
+      # SwooleApp 0.4 reads them with getenv(), no "variables_order" tweaks in php.ini are needed.
+      SWOOLE_APP_connectionPools__db__dsn: 'mysql:host=mysql;port=3306;dbname=app;charset=utf8mb4'
+      SWOOLE_APP_connectionPools__db__username: 'app'
+      SWOOLE_APP_connectionPools__db__password: 'app-password'
+      SWOOLE_APP_connectionPools__redis__host: 'redis'
+      SWOOLE_APP_APP__API_KEY: 'change-me'
+      # Strategy of cyclic jobs: ALL_WORKERS | ROUND_ROBIN | DEDICATED_WORKER
+      SWOOLE_APP_CYCLIC_JOBS_STRATEGY: 'ROUND_ROBIN'
+    stop_grace_period: 15s
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     networks:
       - swoole-network
+
+  # Second entry point: every request goes to one RequestHandlerInterface, no router.
+  request-handler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: swoole-app-request-handler
+    command: ['php', '/var/www/request-handler-server.php']
+    ports:
+      - '83:9502'
+    networks:
+      - swoole-network
+
   redis:
     image: redis:7-alpine
     container_name: swoole-redis
-    ports:
-      - '6379:6379'
     networks:
       - swoole-network
+
+  mysql:
+    image: mysql:8.4
+    container_name: swoole-mysql
+    environment:
+      MYSQL_DATABASE: app
+      MYSQL_USER: app
+      MYSQL_PASSWORD: app-password
+      MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uapp', '-papp-password']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks:
+      - swoole-network
+
 networks:
   swoole-network:
     driver: bridge

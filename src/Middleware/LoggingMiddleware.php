@@ -1,43 +1,32 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Middleware;
 
 use Sidalex\SwooleApp\Application;
 use Sidalex\SwooleApp\Classes\Middleware\AbstractMiddleware;
+use Swoole\Http\Request;
+use Swoole\Http\Response;
 
-
-class LoggingMiddleware extends AbstractMiddleware
+/**
+ * Controller middleware: #[Middleware(LoggingMiddleware::class)] on a controller.
+ * Code before $next runs before the controller, code after it runs once the controller returned.
+ */
+final class LoggingMiddleware extends AbstractMiddleware
 {
-    public function process(
-        \Swoole\Http\Request $request,
-        \Swoole\Http\Response $response,
-        Application $application,
-        callable $next
-    ): \Swoole\Http\Response {
-        $startTime = microtime(true);
+    public function process(Request $request, Response $response, Application $application, callable $next): Response
+    {
+        $started = microtime(true);
 
-        // Логируем начало запроса
-        $this->logRequest($request);
-
-        // Выполняем следующий Middleware или контроллер
         $result = $next($request, $response);
 
-        // Логируем завершение запроса
-        $endTime = microtime(true);
-        $this->logResponse($request, $result, $endTime - $startTime);
+        $application->getLogger()->info('{method} {uri} handled in {ms} ms', [
+            'method' => $request->getMethod(),
+            'uri' => $request->server['request_uri'] ?? '/',
+            'ms' => number_format((microtime(true) - $started) * 1000, 1),
+        ]);
 
         return $result;
-    }
-
-    private function logRequest(\Swoole\Http\Request $request): void
-    {
-        // В реальном приложении здесь было бы логирование в файл или систему
-        echo "Request: {$request->getMethod()} {$request->server['request_uri']}\n";
-    }
-
-    private function logResponse(\Swoole\Http\Request $request, \Swoole\Http\Response $response, float $executionTime): void
-    {
-        echo "Response: {$request->getMethod()} {$request->server['request_uri']} - " .
-            sprintf("%.4f", $executionTime) . "s\n";
     }
 }

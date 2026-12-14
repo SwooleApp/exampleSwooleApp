@@ -1,397 +1,371 @@
-**Пример AppSwoole**
+# Пример SwooleApp: путеводитель
 
+Это приложение — небольшой API заметок на [sidalex/swoole-app](https://github.com/SwooleApp/SwooleApp) 0.4.1.
+Оно работает с MySQL и Redis и показывает все точки расширения фреймворка. Читайте файлы в порядке этого
+руководства: в каждом классе есть комментарий, почему он написан именно так.
 
-# SwooleApp: Минималистичное руководство по созданию веб-приложений
+* [1. Чем Swoole отличается](#1-чем-swoole-отличается)
+* [2. Запуск](#2-запуск)
+* [3. Структура проекта](#3-структура-проекта)
+* [4. Точка входа: server.php](#4-точка-входа-serverphp)
+* [5. Конфигурация](#5-конфигурация)
+* [6. Контроллеры и маршрутизация](#6-контроллеры-и-маршрутизация)
+* [7. Middleware](#7-middleware)
+* [8. Пулы соединений](#8-пулы-соединений)
+* [9. Контейнеры состояний](#9-контейнеры-состояний)
+* [10. Задачи](#10-задачи)
+* [11. Циклические задачи](#11-циклические-задачи)
+* [12. Фоновые корутины воркера](#12-фоновые-корутины-воркера)
+* [13. Обработчики событий](#13-обработчики-событий)
+* [14. Логирование](#14-логирование)
+* [15. Собственный диспатчер](#15-собственный-диспатчер)
+* [16. Обработчик запросов вместо маршрутизатора](#16-обработчик-запросов-вместо-маршрутизатора)
+* [17. Мягкая остановка](#17-мягкая-остановка)
+* [18. Практические правила](#18-практические-правила)
 
-## Шаг 1: Что такое SwooleApp и зачем он нужен?
+## 1. Чем Swoole отличается
 
-SwooleApp — это PHP-фреймворк, построенный на базе **Swoole** (асинхронный движок для PHP). В отличие от традиционного PHP, где каждый запрос запускает PHP с нуля, SwooleApp работает как **долгоживущий серверный процесс**.
+В классическом PHP (PHP-FPM) каждый запрос начинается с чистого состояния, а в конце всё выбрасывается.
+Сервер Swoole запускается один раз и продолжает работать:
 
-### Ключевое отличие от обычного PHP:
-- **Обычный PHP (Apache/Nginx + PHP-FPM)**: Каждый запрос → новый процесс PHP → загрузка всех файлов → выполнение → завершение
-- **SwooleApp**: Сервер запускается один раз → загружает код в память → обрабатывает запросы в долгоживущих процессах
+- мастер-процесс читает конфиг и собирает приложение, затем **форкает** процессы-воркеры;
+- каждый HTTP-воркер обслуживает много запросов, каждый запрос — в своей **корутине**: пока один запрос ждёт
+  MySQL или Redis, воркер обслуживает другие;
+- task-воркеры выполняют присланные задачи; фоновые циклы (циклические задачи, фоновые корутины) живут в
+  HTTP-воркерах.
 
-### Преимущества:
-- **Высокая производительность**: Нет накладных расходов на загрузку PHP для каждого запроса
-- **Состояние в памяти**: Можно кэшировать данные между запросами
-- **Асинхронность**: Фоновые задачи не блокируют основной поток
+Из этого следуют два правила, на которых построен весь пример:
 
-## Шаг 2: Структура проекта
+1. **Объекты живут между запросами.** Статические свойства и контейнеры состояний общие для всех запросов
+   воркера. Данные запроса хранятся в локальных переменных или в контексте корутины.
+2. **Соединения открываются только после fork.** Сокет, открытый в мастере, наследуют все воркеры, и их ответы
+   перемешиваются. Соединения берутся из пулов, которые каждый воркер наполняет сам (вживую проблема показана
+   в `pool-demo/`).
 
-Проект имеет следующую структуру:
+## 2. Запуск
+
+```bash
+docker compose up -d --build
+docker compose logs -f app
 ```
-├── server.php          # Точка входа
-├── config.json         # Конфигурация
-├── src/
-│   ├── Controllers/    # Обработчики HTTP-запросов
-│   ├── Middleware/     # Промежуточное ПО
-│   ├── Tasks/          # Фоновые задачи
-│   ├── CyclicJobs/     # Циклические задачи
-│   └── StateContainerInitializers/ # Инициализация ресурсов
+
+| Сервис | Порт | Что это |
+|---|---|---|
+| `app` | `82` | Основное приложение (`server.php`) |
+| `request-handler` | `83` | Вторая точка входа с обработчиком запросов (`request-handler-server.php`) |
+| `mysql`, `redis` | внутри сети | Хранилища |
+
+Маршруты основного приложения:
+
+| Метод и путь | Контроллер | Что показывает |
+|---|---|---|
+| `GET /` | `Controller` | Простейший контроллер, middleware |
+| `GET /health` | `System\HealthController` | `withConnection()` на двух пулах, HTTP 503 при сбое |
+| `GET /app/info` | `System\AppInfoController` | Контейнер состояний, флаги хуков корутин |
+| `GET /pools/stats` | `System\PoolStatsController` | Статистика пулов, два middleware, API-ключ (`X-Api-Key: change-me`) |
+| `GET /upstream` | `System\UpstreamController` | Собственный пул (HTTP-клиенты), флаг функциональности |
+| `POST /redis/set/{key}` | `Redis\RedisSetter` | Параметр пути, `connection()` |
+| `GET /redis/get/{key}` | `Redis\RedisGetter` | `withConnection()`, 404 |
+| `GET /notes?limit=20` | `Notes\ListNotes` | Два пула в одном запросе |
+| `GET /notes/{id}` | `Notes\GetNote` | Сопоставление маршрутов по сегментам |
+| `POST /notes` | `Notes\CreateNote` | Транзакция, задача без ожидания результата |
+| `POST /notes/queue` | `Notes\QueueNote` | Передача работы фоновой корутине |
+| `POST /test-task` | `Tasks\TestTaskController` | `taskwait()`, задача в корутине |
+| всё остальное | `Http\NotFoundController` | Собственный ответ 404 |
+
+```bash
+curl -X POST localhost:82/notes -d '{"title":"first","body":"hello"}'
+curl -X POST localhost:82/notes/queue -d '{"title":"from the queue"}'
+curl localhost:82/notes
+curl -X POST localhost:82/test-task -d '{"a":1}'
+curl -H 'X-Api-Key: change-me' localhost:82/pools/stats
+curl localhost:83/any/path?x=1
 ```
 
-## Шаг 3: Точка входа - server.php
+## 3. Структура проекта
+
+```
+server.php                    точка входа основного приложения
+request-handler-server.php    точка входа с обработчиком запросов
+config.json                   конфигурация (переопределяется переменными SWOOLE_APP_*)
+src/
+  Config/                     валидатор конфига
+  Controllers/                контроллеры, находятся по namespace (ключ "controllers")
+  CyclicJobs/                 периодические задачи
+  Dispatcher/                 собственная функция распределения Swoole (по умолчанию выключена)
+  Events/                     обработчики событий
+  Http/                       контроллер 404, обработчик запросов, помощник для JSON
+  Logging/                    логгер PSR-3
+  Middleware/                 middleware
+  Pool/                       собственная фабрика соединений
+  StateContainerInitializers/ контейнеры состояний
+  Tasks/                      исполнители задач
+  Workers/                    фоновые корутины воркера
+pool-demo/                    старые (0.2) и новые пулы: где ломается старый подход
+```
+
+## 4. Точка входа: server.php
 
 ```php
-<?php
-declare(strict_types=1);
-require_once "./vendor/autoload.php";
+$config = json_decode(file_get_contents(__DIR__ . '/config.json'));
+$config->events = [/* обработчики событий, раздел 13 */];
 
-use Swoole\Http\Request;
-use Swoole\Http\Response;
-use Swoole\Http\Server;
-use Swoole\Constant;
+$app = new Application($config, [MiddlewareConfigValidator::class, AppConfigValidator::class]);
+$app->addWorkerCoroutine(function (StopSignal $stop, Application $app, Server $server): void { /* ... */ });
 
-// 1. Загружаем конфигурацию
-$config = json_decode(file_get_contents('./config.json'));
-
-// 2. Создаем HTTP-сервер на порту 9501
-$http = new Server("0.0.0.0", 9501);
-
-// 3. Настраиваем количество процессов
-$http->set([
-    Constant::OPTION_WORKER_NUM => 2,                    // 2 основных воркера
-    Constant::OPTION_TASK_WORKER_NUM => (swoole_cpu_num()) * 10, // Фоновые воркеры
-]);
-
-// 4. Создаем приложение
-$app = new \Sidalex\SwooleApp\Application($config);
-
-// 5. Обработчики событий
-$http->on("start", function (Server $http) use ($app) {
-    echo "Swoole HTTP server is started.\n";
-    $app->initCyclicJobs($http); // Запускаем циклические задачи
-});
-
-$http->on("request", function (Request $request, Response $response) use ($app, $http) {
-    $app->execute($request, $response, $http); // Обработка HTTP-запросов
-});
-
-$http->on('task', function (Server $server, $taskId, $reactorId, $data) use ($app) {
-    return $app->taskExecute($server, $taskId, $reactorId, $data); // Обработка фоновых задач
-});
-
-// 6. Запускаем сервер
-$http->start();
+$app->createServer()->start();
 ```
 
-**Что здесь происходит:**
-- Сервер запускается один раз и работает постоянно
-- Создается 2 основных Worker'а для обработки HTTP-запросов
-- Создаются Task Worker'ы для фоновых задач (кол-во = CPU ядер × 10)
-- При старте инициализируются циклические задачи
+`createServer()` берёт хост, порт, режим и настройки Swoole из конфига и регистрирует все колбэки Swoole
+(`workerStart`, `workerExit`, `workerStop`, `request`, `task`, `finish`...). Писать `$server->on('request', ...)`
+больше не нужно.
 
-## Шаг 4: Конфигурация - config.json
+## 5. Конфигурация
+
+Источники в порядке возрастания приоритета: `config.json` (или собранный вами `stdClass`) → файл `.env` →
+переменные окружения `SWOOLE_APP_*` (`__` разделяет уровни вложенности). SwooleApp 0.4 читает окружение через
+`getenv()`, поэтому переменные Docker работают без изменения `variables_order`. `docker-compose.yaml` так задаёт
+пароль базы и хосты:
+
+```yaml
+SWOOLE_APP_connectionPools__db__password: 'app-password'
+SWOOLE_APP_CYCLIC_JOBS_STRATEGY: 'ROUND_ROBIN'
+```
+
+Ключи, которые использует пример:
+
+| Ключ | Значение |
+|---|---|
+| `controllers` | Namespace, в которых ищутся классы с `#[Route]` |
+| `notFoundController` | Контроллер для запросов, которым не нашёлся маршрут |
+| `logger` | Класс логгера PSR-3 |
+| `globalMiddlewares` | Middleware вокруг каждого запроса |
+| `server` | `host`, `port`, `mode` (`PROCESS` или `BASE`) |
+| `SWOOLE` | Настройки сервера Swoole |
+| `connectionPools` | Именованные пулы соединений |
+| `StateContainerInitiation` | Инициализаторы контейнеров состояний |
+| `CyclicJobs`, `cyclic_jobs.strategy` | Циклические задачи и их распределение по воркерам |
+| `workerCoroutines` | Классы фоновых корутин |
+| `APP` | Настройки самого приложения, читаются через `getConfig()->getConfigFromKey('APP')` |
+
+**Настройки Swoole.** Если конфиг их не задаёт, SwooleApp 0.4 использует `hook_flags = SWOOLE_HOOK_ALL`
+(PDO, phpredis, curl и `sleep` переключают корутины, а не блокируют воркер), `reload_async = true` и
+`max_wait_time = 10`. В примере `hook_flags` задан по имени — так можно и в JSON: `"hook_flags": "SWOOLE_HOOK_ALL"`.
+`task_enable_coroutine: true` запускает каждую задачу в корутине.
+
+**Валидаторы.** Второй аргумент конструктора `Application` — список классов `ConfigValidatorInterface`.
+`MiddlewareConfigValidator` входит во фреймворк, `App\Config\AppConfigValidator` проверяет, что нужные примеру
+пулы и API-ключ настроены. Все ошибки выводятся вместе, и приложение не запускается.
+
+## 6. Контроллеры и маршрутизация
+
+Контроллер — класс в одном из namespace из `controllers` с атрибутом `#[Route]`, наследник `AbstractController`
+с методом `execute()`:
+
+```php
+#[Route(uri: '/notes/{id}', method: 'GET')]
+final class GetNote extends AbstractController
+{
+    public function execute(): Response
+    {
+        $id = (int) $this->uri_params['id'];   // параметр пути
+        // $this->request, $this->response, $this->application, $this->server
+    }
+}
+```
+
+- Сегменты `{name}` попадают в `$this->uri_params['name']`, строка запроса — в `$this->request->get`.
+- Маршрут совпадает только с путём из того же числа сегментов, завершающий слэш не учитывается.
+  `/notes/1` и `/notes/1/` попадают в `GetNote`, `/notes/1/extra` — в контроллер 404.
+- `ErrorResponseBuilder` пишет ошибку в JSON: `{"status":"error","message":...,"details":...}`.
+- `Http\NotFoundController` заменяет встроенный ответ 404 (ключ `notFoundController`).
+
+## 7. Middleware
+
+Middleware оборачивает контроллер: код до `$next()` выполняется до него, код после `$next()` — после.
+Если не вызвать `$next()`, запрос на этом заканчивается (так `ApiKeyMiddleware` отвечает 401).
+
+```php
+#[Middleware(LoggingMiddleware::class)]
+#[Middleware(ApiKeyMiddleware::class, ['header' => 'X-Api-Key'])]
+final class PoolStatsController extends AbstractController
+```
+
+Атрибуты выполняются в порядке записи. Второй аргумент `#[Middleware]` передаётся в конструктор
+конфигурируемого middleware; `AbstractMiddleware` сохраняет его в `$this->options`.
+
+**Глобальные middleware** (`globalMiddlewares` в `config.json`) оборачивают каждый запрос, который обрабатывает
+маршрутизатор, снаружи от контроллера и его middleware, и выполняются также для запросов без маршрута:
 
 ```json
-{
-    "controllers": ["App\\Controllers"],
-    "REDIS": {
-        "HOST": "127.0.0.1",
-        "PORT": 6379,
-        "PASSWORD": "",
-        "DB_NUMBER": 0,
-        "TIMEOUT": 1,
-        "POOL_SIZE": 10
-    },
-    "StateContainerInitiation": [
-        "App\\StateContainerInitializers\\RedisConnectionPoolInitializer"
-    ],
-    "CyclicJobs": [
-        "App\\CyclicJobs\\CyclicJob"
-    ],
-    "globalMiddlewares": [],
-    "APP_DEBUG": true
-}
-```
-Так же конфиг можно добавлять через переменные окружения,которые переписывают или добавляют значение к config.json, подробнее тут:
-
-[переменные окружения](https://github.com/SwooleApp/SwooleApp?tab=readme-ov-file#%D0%BA%D0%BE%D0%BD%D1%84%D0%B8%D0%B3)
-
-
-**Разъяснение:**
-- `controllers`: неймспейс Где искать классы контроллеров
-- `REDIS`: Настройки подключения к Redis
-- `StateContainerInitiation`: Классы для инициализации общих ресурсов
-- `CyclicJobs`: Циклические задачи для запуска
-- `globalMiddlewares`: Глобальные Middleware
-
-## Шаг 5: State Container и пулы соединений
-
-### Что такое State Container?
-В SwooleApp Worker'ы (процессы) живут долго и могут хранить данные в памяти между запросами. State Container — это место для хранения общих ресурсов.
-
-### Пример: RedisConnectionPoolInitializer
-
-```php
-// src/StateContainerInitializers/RedisConnectionPoolInitializer.php
-class RedisConnectionPoolInitializer extends AbstractContainerInitiator {
-    public function init(\Sidalex\SwooleApp\Application $param): void {
-        $redisConfig = $param->getConfig()->getConfigFromKey('REDIS');
-        
-        // Создаем пул из 10 соединений с Redis
-        $this->result = new RedisPool(
-            (new RedisConfig)
-                ->withHost($redisConfig->HOST)
-                ->withPort($redisConfig->PORT)
-                ->withAuth($redisConfig->PASSWORD ?? '')
-                ->withDbIndex($redisConfig->DB_NUMBER ?? 0)
-                ->withTimeout($redisConfig->TIMEOUT ?? 1),
-            $redisConfig->POOL_SIZE ?? 10
-        );
-        
-        $this->key = RedisConnectionPoolInitializer::class;
-    }
-}
+"globalMiddlewares": [
+  "App\\Middleware\\RequestIdMiddleware",
+  {"class": "App\\Middleware\\CorsMiddleware", "options": {"origins": ["http://localhost:3000"], "methods": ["GET", "POST", "OPTIONS"]}}
+]
 ```
 
-**Зачем нужен пул соединений?**
-Без пула: Каждый запрос создает новое соединение с Redis (медленно)
-С пулом: Соединения создаются один раз при старте и переиспользуются
+- `RequestIdMiddleware` (просто имя класса) берёт `X-Request-Id` вызывающей стороны или создаёт новый, возвращает
+  его в ответе и кладёт в контекст корутины; логгер добавляет его в каждую строку этого запроса.
+- `CorsMiddleware` (объект с опциями) добавляет заголовки CORS и сам отвечает на предварительные запросы браузера
+  `OPTIONS` к любому пути, без контроллера.
 
-## Шаг 6: Контроллеры и маршрутизация
+Полный порядок для `GET /pools/stats`: `RequestIdMiddleware → CorsMiddleware → LoggingMiddleware →
+ApiKeyMiddleware → PoolStatsController`. С обработчиком запросов глобальные middleware не выполняются (раздел 16).
 
-### Базовый контроллер:
+## 8. Пулы соединений
 
-```php
-// src/Controllers/Controller.php
-#[Route(uri: "/", method: 'GET')]  // Обрабатывает GET запрос на "/"
-#[Middleware(LoggingMiddleware::class,[])]  // Применяет Middleware
-class Controller extends AbstractController {
-    public function execute(): \Swoole\Http\Response {
-        $this->response->end('Hello World');  // Отправляет ответ
-        return $this->response;
-    }
-}
+Пулы описываются в `connectionPools`. Каждый воркер открывает свои соединения при первом использовании, после
+fork, и закрывает их при остановке.
+
+```json
+"db":    { "factory": "pdo",   "dsn": "mysql:host=...", "username": "app", "initCommands": ["CREATE TABLE IF NOT EXISTS ..."], "size": 4 },
+"redis": { "factory": "redis", "host": "redis", "port": 6379, "size": 8 },
+"self":  { "factory": "App\\Pool\\HttpClientFactory", "host": "127.0.0.1", "port": 9501, "size": 2 }
 ```
 
-**Как работает маршрутизация:**
-- Атрибут `#[Route]` определяет URL и HTTP-метод
-- Контроллер должен наследоваться от `AbstractController`
-- Метод `execute()` вызывается при совпадении маршрута
+Параметры пула: `size` (соединений на воркер), `waitTimeout` (сколько секунд ждать свободное соединение, потом
+`PoolTimeoutException`), `maxIdleTime`, `maxLifetime`. Остальные ключи передаются фабрике.
 
-### Контроллер с параметрами:
+Два способа взять соединение:
 
 ```php
-// src/Controllers/RedisGetter.php
-#[Route(uri: "/redis/get/{key}", method: 'GET')]  // {key} - параметр пути
-class RedisGetter extends AbstractController {
-    public function execute(): \Swoole\Http\Response {
-        // Получаем Redis пул из State Container
-        $redisPool = $this->application->getStateContainer()
-            ->getContainer(RedisConnectionPoolInitializer::class);
-        
-        // Параметр из URL: /redis/get/mykey → $key = "mykey"
-        $key = $this->uri_params['key'];
-        
-        // Берем соединение из пула
-        $redis = $redisPool->get();
-        
-        try {
-            $data = $redis->get($key);  // Читаем из Redis
-            $this->response->status(200);
-            $this->response->end($data);
-        } finally {
-            $redisPool->put($redis);  // Возвращаем соединение в пул
-        }
-        
-        return $this->response;
-    }
+// До конца запроса: вернётся в пул сам, когда завершится корутина запроса.
+$redis = $this->application->getConnectionPools()->connection('redis');
+
+// На один блок кода: вернётся сразу после колбэка, даже если он бросил исключение.
+$value = $pools->withConnection('redis', fn(\Redis $redis) => $redis->get($key));
+```
+
+`connection()` удобен в контроллерах, `withConnection()` — в циклах (циклические задачи, фоновые корутины,
+задачи), которые иначе держали бы соединение вечно.
+
+При возврате фабрика сбрасывает соединение: PDO-фабрика откатывает забытую транзакцию, Redis-фабрика
+выбрасывает соединение, оставленное внутри `MULTI` или с другой выбранной базой. `CreateNote` на это
+опирается: если внутри транзакции что-то упадёт, следующий запрос не получит соединение, застрявшее в ней.
+
+`App\Pool\HttpClientFactory` — собственная фабрика (`ConfigurableConnectionFactoryInterface`): keep-alive
+HTTP-клиенты к внешнему сервису. На ней видны четыре метода любой фабрики: `create`, `isUsable` (проверяется
+перед выдачей простаивающего соединения), `reset` (при возврате; исключение — соединение выбрасывается) и `close`.
+
+## 9. Контейнеры состояний
+
+Контейнер состояний собирается один раз в мастере до fork, каждый воркер получает копию.
+`AppInfoInitializer` собирает неизменяемый `AppInfo` (имя, версия, флаги функциональности):
+
+```php
+$info = $this->application->getStateContainer()->getContainer(AppInfoInitializer::KEY);
+if ($info->isEnabled('upstream')) { /* ... */ }
+```
+
+Храните там настройки, флаги и справочники, **но не соединения**. В версии 0.2 пример держал пул Redis в
+контейнере состояний; `pool-demo/` показывает, к каким перепутанным ответам это приводит.
+
+## 10. Задачи
+
+Задачи выполняются в task-воркерах. Задача — объект `TaskDataInterface` (обычно `BasicTaskData`) с именем класса
+исполнителя, который наследует `AbstractTaskExecutor` и возвращает `TaskResulted`.
+
+```php
+// С ожиданием результата: ждёт только корутина этого запроса, воркер продолжает обслуживать другие.
+$result = $this->server->taskwait(new BasicTaskData(TasksExample::class, ['data' => $body]), 10);
+
+// Без ожидания.
+$this->server->task(new BasicTaskData(AuditTask::class, ['action' => 'note.created', 'id' => $id]));
+```
+
+С `task_enable_coroutine: true` каждая задача выполняется в корутине: `TasksExample` вызывает `Coroutine::sleep()`,
+не блокируя другие задачи, а `AuditTask` берёт соединение Redis из пула своего task-воркера.
+`taskwait()` при таймауте возвращает `false`; `getResult()` неуспешной задачи бросает `TaskException`.
+
+## 11. Циклические задачи
+
+Циклическая задача наследует `AbstractCyclicJob`, задаёт `$timeSleep` (интервал) и `$startupSleep` (задержку
+после старта воркера, можно `0`) и реализует `runJob()`.
+
+| Стратегия | Кто выполняет задачи |
+|---|---|
+| `ALL_WORKERS` (по умолчанию) | Каждый HTTP-воркер выполняет каждую задачу |
+| `ROUND_ROBIN` | Задачи распределяются по воркерам, каждая выполняется в одном |
+| `DEDICATED_WORKER` | Воркер 0 выполняет все задачи и не получает HTTP-запросов |
+
+В примере `ROUND_ROBIN`: `NotesStatsJob` (раз в 10 с пишет статистику в Redis) и `NotesCleanupJob` (раз в час)
+попадают в разные воркеры — в стартовом логе видно, в какие. Паузы между запусками выдерживает фреймворк, и при
+остановке воркера они сразу прерываются.
+
+## 12. Фоновые корутины воркера
+
+Фоновая корутина — долгоживущий цикл в каждом HTTP-воркере: потребитель очереди, обновление кэша.
+`NotesQueueConsumer` (ключ `workerCoroutines`) забирает заметки, поставленные в очередь через `POST /notes/queue`,
+из списка Redis и сохраняет их в MySQL. Вторую `server.php` добавляет в коде через `addWorkerCoroutine()`:
+раз в минуту она пишет в лог статистику пулов.
+
+Каждая получает `StopSignal` воркера:
+
+```php
+while ($stop->sleep(60.0)) {        // false, как только воркер останавливается
+    // ...
 }
 ```
 
-**Важно:** Всегда возвращайте соединения в пул!
+Правила: ждите через `$stop->sleep()` или короткие блокирующие вызовы (BLPOP с таймаутом 1 с), но не через
+долгий `Coroutine::sleep()`; берите соединения на каждую итерацию; ловите свои ошибки сами (исключение завершает
+корутину и пишется в лог).
 
-## Шаг 7: Middleware (промежуточное ПО)
+## 13. Обработчики событий
 
-Middleware — это код, который выполняется ДО и ПОСЛЕ контроллера.
+`config->events` добавляет код до или после обработки события Swoole фреймворком: `workerStart`, `workerExit`,
+`workerStop`, `request`, `task`, `connect`, `close`. Обработчики — замыкания, пары `[класс, метод]` или
+вызываемые классы; ключ — приоритет (меньший выполняется раньше); первым аргументом всегда приходит `Application`.
+Так как в обработчиках callable, `server.php` задаёт их в PHP.
 
-```php
-// src/Middleware/LoggingMiddleware.php
-class LoggingMiddleware extends AbstractMiddleware {
-    public function process($request, $response, $application, $next) {
-        $startTime = microtime(true);
-        
-        // Код, выполняемый ДО контроллера
-        echo "Request: {$request->getMethod()} {$request->server['request_uri']}\n";
-        
-        // Передаем управление следующему Middleware или контроллеру
-        $result = $next($request, $response);
-        
-        // Код, выполняемый ПОСЛЕ контроллера
-        $endTime = microtime(true);
-        echo "Response time: " . ($endTime - $startTime) . "s\n";
-        
-        return $result;
-    }
-}
-```
+- `RequestTimer` (`request`, до и после) замеряет время каждого запроса и хранит момент начала в
+  `Coroutine::getContext()`, а не в статическом свойстве. Обработчики `request` выполняются снаружи глобальных
+  middleware: `before` — первым, `after` — после отправки ответа.
+- `WorkerLifecycleHandler` пишет в лог `workerStart`, `workerExit` (воркер начал останавливаться, event loop
+  ещё работает) и `workerStop` (последний момент; сразу после него закрываются пулы).
+- Замыкание на `task` / `after` получает результат задачи последним аргументом.
 
-**Цепочка выполнения:**
-```
-Запрос → Middleware1 → Middleware2 → Контроллер → Middleware2 → Middleware1 → Ответ
-```
+## 14. Логирование
 
-## Шаг 8: Task Workers (фоновые задачи)
+Фреймворк пишет через логгер PSR-3. Пример выбирает `App\Logging\StdoutLogger` ключом `logger`: одна строка на
+запись в stdout, который показывает `docker logs` (`LOG_LEVEL=debug` — подробнее). Так же подключается любой
+логгер PSR-3, или его можно передать напрямую: `new Application($config, logger: $monolog)`. Ваш код получает тот
+же логгер через `$app->getLogger()`; через него пишут и пулы с фабриками соединений.
+Внутри запроса логгер добавляет `[req <id>]` — идентификатор, который `RequestIdMiddleware` хранит в контексте корутины.
 
-Task Workers выполняют долгие или блокирующие операции, не блокируя HTTP Worker'ы.
+## 15. Собственный диспатчер
 
-Для высокой производительности Swoole важно что бы воркеры основного рантайма которые обрабатывают запросы не имели блокирующих операций их выносят в Tasks.
+`App\Dispatcher\StickyClientDispatcher` (`DispatcherInterface`) возвращает функцию `dispatch_func` Swoole,
+которая выбирает воркер для каждого соединения. По умолчанию выключен, включается переменной
+`SWOOLE_APP_DISPATCHER=App\Dispatcher\StickyClientDispatcher`. Стратегия `DEDICATED_WORKER` ставит свою функцию
+распределения.
 
-### Создание задачи:
+## 16. Обработчик запросов вместо маршрутизатора
 
-```php
-// src/Tasks/TasksExample.php
-class TasksExample extends AbstractTaskExecutor {
-    public function execute(): TaskResulted {
-        // $this->dataStorage содержит данные из контроллера
-        print "task data incoming: " . var_export($this->dataStorage, true);
-        
-        sleep(3);  // Имитация долгой операции
-        
-        return new TaskResulted(['success' => 'ok']);
-    }
-}
-```
-
-### Запуск задачи из контроллера:
+`request-handler-server.php` (порт 83) отдаёт каждый запрос одному `RequestHandlerInterface`
+(`App\Http\JsonApiKernel`) вместо маршрутизатора и контроллеров. Так подключается стек PSR-15 или другой
+фреймворк, а жизненный цикл SwooleApp (конфиг, логгер, пулы, циклические задачи, фоновые корутины) остаётся.
 
 ```php
-// src/Controllers/TestTaskController.php
-#[Route(uri: "/test-task", method: 'POST')]
-class TestTaskController extends AbstractController {
-    public function execute(): \Swoole\Http\Response {
-        $body = $this->request->getContent();
-        
-        // Создаем задачу
-        $task = new BasicTaskData(TasksExample::class, ['data' => $body]);
-        
-        // Запускаем задачу в фоне (ждем результат 10 секунд)
-        $result = $this->server->taskwait($task, 10);
-        
-        if ($result->getResult()) {
-            $this->response->end("Task executed successfully");
-        } else {
-            $this->response->status(500);
-            $this->response->end("Task execution failed");
-        }
-        
-        return $this->response;
-    }
-}
+$app->setRequestHandler(new JsonApiKernel());   // или в конфиге: "requestHandler": "App\\Http\\JsonApiKernel"
 ```
 
-**Два способа запуска задач:**
-- `task()` — асинхронно, не ждем результат
-- `taskwait()` — синхронно, ждем результат с таймаутом
-
-## Шаг 9: Cyclic Jobs (циклические задачи)
-
-Cyclic Jobs — это встроенный аналог cron.
-
-```php
-// src/CyclicJobs/CyclicJob.php
-class CyclicJob extends AbstractCyclicJob {
-    protected float $timeSleep = 10;  // Выполнять каждые 10 секунд
-    
-    public function runJob(): void {
-        $date = date('Y-m-d H:i:s');
-        // Записываем в лог
-        file_put_contents('Job.log', "Cyclic Job date now {$date} \n", FILE_APPEND);
-    }
-}
-```
-
-**Как работают:**
-- Задачи запускаются в отдельных корутинах (легких потоках)
-- Выполняются с заданным интервалом
-- Имеют доступ к State Container
-
-## Шаг 10: Жизненный цикл запроса
-
-Когда клиент делает запрос `GET /redis/get/mykey`:
-
-1. **server.php** получает запрос
-2. Вызывает `$app->execute($request, $response, $http)`
-3. **Application** ищет подходящий контроллер
-4. **RoutesCollectionBuilder** находит `RedisGetter` по маршруту `/redis/get/{key}`
-5. Создается экземпляр `RedisGetter`
-6. Выполняется цепочка Middleware
-7. Вызывается `RedisGetter::execute()`
-8. Контроллер берет соединение из Redis пула
-9. Выполняет операцию `GET mykey`
-10. Возвращает соединение в пул
-11. Ответ проходит через Middleware в обратном порядке
-12. Ответ отправляется клиенту
-
-## Шаг 11: Важные особенности SwooleApp
-
-### Состояние между запросами:
-```php
-// ЭТО РАБОТАЕТ В SwooleApp (но не в обычном PHP):
-class CounterController extends AbstractController {
-    private static $count = 0;  // Сохраняется между запросами!
-    
-    public function execute(): \Swoole\Http\Response {
-        self::$count++;
-        $this->response->end("Count: " . self::$count);
-        return $this->response;
-    }
-}
-// Запрос 1: "Count: 1"
-// Запрос 2: "Count: 2" (тот же Worker) 
-```
-
-### Но будьте осторожны:
-```php
-// НЕДОПУСТИМО (данные будут видны всем пользователям):
-private static $userData = [];  // Общий для всех!
-```
-
-### Разные Worker'ы — разные данные:
-Если у вас 2 Worker'а, то `CounterController::$count` будет разным в каждом Worker'е.
-
-## Шаг 12: Запуск и тестирование
-
-1. **запустите docker-compose**
-```shell
-docker-compose up -d --build
-```
-2. **посмотреть логи**
+## 17. Мягкая остановка
 
 ```bash
-docker logs -f swoole-app
+time docker compose stop app
 ```
 
-3.**Протестируйте:**
-```bash
-# Тестовый контроллер src/Controllers/Controller.php
-curl http://localhost:9501/
+По SIGTERM каждый воркер получает `workerExit`: сигнал остановки будит циклические задачи и фоновые корутины,
+текущий запрос доводится до конца, выполняется `workerStop`, пулы закрывают соединения. Пример
+останавливается примерно за секунду (таймаут BLPOP у потребителя очереди). До версии 0.4 сервер с циклическими
+задачами висел до `max_wait_time` и завершался с "all coroutines are asleep - deadlock".
 
-# запись в редис src/Controllers/RedisSetter.php
-curl -X POST http://localhost:9501/redis/set/mykey -d "myvalue"
-# чтение из редис src/Controllers/RedisGetter.php
-curl http://localhost:9501/redis/get/mykey
+## 18. Практические правила
 
-# Фоновая задача src/Controllers/TestTaskController.php
-curl -X POST http://localhost:9501/test-task -d '{"test": "data"}'
-```
-
-## Итог: Ключевые концепции SwooleApp
-
-1. **Долгоживущие процессы** — сервер запускается один раз
-2. **State Container** — хранение общих ресурсов в памяти
-3. **Пул соединений** — переиспользование подключений к БД/Redis
-4. **Task Workers** — фоновое выполнение долгих операций
-5. **Cyclic Jobs** — встроенный планировщик задач
-6. **Middleware** — сквозная функциональность
-7. **Атрибутная маршрутизация** — декларативное объявление маршрутов
-
-## Когда использовать SwooleApp?
-
-✅ **Подходит для:**
-- Высоконагруженных API
-- Real-time приложений
-- Сервисов с фоновыми задачами
-- Документацию Swoole: https://wiki.swoole.com/ru/#/
-    - Документация SwooleAPP: https://github.com/SwooleApp/SwooleApp
+- Данные запроса — в локальных переменных или `Coroutine::getContext()`, но не в статических свойствах.
+- Соединения — только из пулов. Не в контейнерах состояний, не в статических свойствах и не в мастер-процессе.
+- Долгие ожидания в фоновых циклах — через `$stop->sleep()`.
+- Блокирующий код, который Swoole не умеет перехватывать (тяжёлые вычисления, неподдерживаемые расширения), —
+  в задачу.
+- Воркеры не делят память: у каждого свои пулы, кэши и статические свойства.

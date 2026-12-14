@@ -1,0 +1,22 @@
+{
+  "name": "swooleapp/pool-demo",
+  "description": "Connection pools in SwooleApp: state container versus connectionPools",
+  "type": "project",
+  "license": "MIT",
+  "repositories": [
+    {"type": "path", "url": "/swooleapp", "options": {"symlink": false}}
+  ],
+  "require": {
+    "sidalex/swoole-app": "*@dev",
+    "ext-redis": "*"
+  },
+  "autoload": {
+    "psr-4": {"Demo\\": "src/"}
+  },
+  "config": {
+    "allow-plugins": {
+      "yurunsoft/composer-include-files": true,
+      "yurunsoft/guzzle-swoole": true
+    }
+  }
+}
